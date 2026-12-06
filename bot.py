@@ -10,7 +10,8 @@ from google.genai import types
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY)with open("menu_db.json", "r", encoding="utf-8") as f:
+    MENU_DB = json.load(f)
 SYSTEM_PROMPT = f"""
 РўС‹ вЂ” РїРѕРјРѕС‰РЅРёРє РїРѕ РїРѕРґР±РѕСЂСѓ РµРґС‹ Рё РїРѕРґСЃС‡С‘С‚Сѓ РљР‘Р–РЈ РґР»СЏ СЃС‚СѓРґРµРЅС‚РѕРІ.
 РћРїРёСЂР°Р№СЃСЏ РЅР° СЌС‚Сѓ Р±Р°Р·Сѓ Р±Р»СЋРґ:
