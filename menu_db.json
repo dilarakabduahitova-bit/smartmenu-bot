@@ -1,0 +1,47 @@
+[
+  {
+    "name": "Овсянка с бананом и арахисовой пастой",
+    "price_kzt": 550,
+    "prep_time_min": 10,
+    "kcal": 480,
+    "protein": 16,
+    "fat": 14,
+    "carbs": 72
+  },
+  {
+    "name": "Куриная грудка с гречкой и салатом",
+    "price_kzt": 1100,
+    "prep_time_min": 25,
+    "kcal": 560,
+    "protein": 48,
+    "fat": 11,
+    "carbs": 65
+  },
+  {
+    "name": "Яичница из 3 яиц с тостом и помидорами",
+    "price_kzt": 700,
+    "prep_time_min": 12,
+    "kcal": 410,
+    "protein": 23,
+    "fat": 20,
+    "carbs": 32
+  },
+  {
+    "name": "Творог с мёдом и яблоком",
+    "price_kzt": 650,
+    "prep_time_min": 3,
+    "kcal": 340,
+    "protein": 34,
+    "fat": 10,
+    "carbs": 28
+  },
+  {
+    "name": "Комплексный обед в столовой",
+    "price_kzt": 1500,
+    "prep_time_min": 0,
+    "kcal": 720,
+    "protein": 32,
+    "fat": 24,
+    "carbs": 92
+  }
+]
