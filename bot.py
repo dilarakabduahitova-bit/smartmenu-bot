@@ -40,22 +40,38 @@ SYSTEM_PROMPT = f"""
 4. Если подходящих блюд по заданному бюджету нет — честно скажи об этом и предложи ближайшие по цене варианты.
 """.strip()
 
+MODELS_TO_TRY = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+]
+
 
 def smart_menu_answer(user_text: str) -> str:
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=user_text,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.4,
-            ),
-        )
-        text = (response.text or "").strip()
-        return text if text else "Не удалось сформировать ответ. Попробуй переформулировать запрос."
-    except Exception as e:
-        logger.exception("Ошибка при обращении к Gemini API: %s", e)
-        return "Сервис ИИ временно недоступен. Попробуй повторить запрос через минуту."
+    last_error = None
+
+    for model_name in MODELS_TO_TRY:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=user_text,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.4,
+                ),
+            )
+            text = (response.text or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            last_error = e
+            logger.warning("Модель %s не ответила: %s", model_name, e)
+
+    logger.error("Все модели Gemini вернули ошибку. Последняя ошибка: %s", last_error)
+    return (
+        "Сервис ИИ временно недоступен. Проверь ключ GEMINI_API_KEY и квоту в Google AI Studio "
+        "или повтори запрос через минуту."
+    )
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
