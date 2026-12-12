@@ -1,18 +1,20 @@
-import os
 import json
 import logging
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+import os
+from pathlib import Path
+
+from google import genai
+from google.genai import types
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import (
     Application,
-    CommandHandler,
-    MessageHandler,
     CallbackQueryHandler,
+    CommandHandler,
     ContextTypes,
+    MessageHandler,
     filters,
 )
-from google import genai
-from google.genai import types
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -20,190 +22,196 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+BASE_DIR = Path(__file__).resolve().parent
+MENU_PATH = BASE_DIR / "menu_db.json"
 
-# Загружаем актуальное меню столовой КазГАСА
-with open("menu_db.json", "r", encoding="utf-8") as f:
+with open(MENU_PATH, "r", encoding="utf-8") as f:
     MENU_DB = json.load(f)
 
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-def format_compact_menu(items: list) -> str:
-    """Компактный формат меню для быстрого ответа и экономии токенов."""
-    lines = []
-    for item in items:
-        lines.append(
-            f"- {item['name']} ({item['category']}): {item['price_kzt']} тг | "
-            f"{item['calories']} ккал | Б:{item['protein_g']}г Ж:{item['fat_g']}г У:{item['carbs_g']}г"
-        )
-    return "\n".join(lines)
+MODELS_TO_TRY = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
 
-
-COMPACT_MENU_TEXT = format_compact_menu(MENU_DB)
+MENU_TEXT_COMPACT = "\n".join(
+    f"- [{item['id']}] {item['name']} ({item['category']}, {item['portion']}): "
+    f"{item['price_kzt']} тг | {item['calories']} ккал | "
+    f"Б {item['protein_g']}г / Ж {item['fat_g']}г / У {item['carbs_g']}г"
+    for item in MENU_DB
+)
 
 SYSTEM_PROMPT = f"""
-Ты — SmartMenu & CalorieAI, умный ассистент столовой университета КазГАСА (МОК).
-Твоя задача — помогать студентам и преподавателям быстро выбрать еду из реального меню столовой КазГАСА по бюджету (в тенге), калориям и цели питания.
+Ты — SmartMenu & CalorieAI, умный помощник по меню студенческой столовой КазГАСА (МОК) и подсчёту калорий.
+Отвечай на русском языке, кратко, дружелюбно и понятно для студента.
 
-Правила:
-1. Опирайся ТОЛЬКО на актуальное меню столовой КазГАСА ниже. Не выдумывай блюда и цены.
-2. Если пользователь просит собрать комбо (например, первое + второе или блюдо + перекус), точно суммируй цену в тг и калории.
-3. Если на указанный бюджет точных блюд нет, честно скажи об этом и предложи 2–3 самых близких по цене варианта.
-4. Отвечай кратко, дружелюбно и структурированно (без длинных вступлений), с эмодзи.
+Правила работы:
+1. Опирайся ТОЛЬКО на актуальное меню столовой КазГАСА (43 позиции) ниже. Не придумывай блюда и цены, которых нет в списке.
+2. Всегда указывай цены в тенге (тг), калории (ккал) и БЖУ (белки, жиры, углеводы).
+3. Если студент просит подобрать обед или перекус под бюджет (например, «до 1200 тг» или «до 1500 тг»), составь 1–2 конкретных варианта из блюд меню так, чтобы сумма не превышала указанный бюджет, и посчитай общую цену и калории.
+4. Если просят больше белка, ПП или лёгкий вариант — подбери подходящие позиции из меню.
+5. Если вопрос не связан с едой, меню КазГАСА или калориями — вежливо напомни, что помогаешь подобрать еду из столовой и посчитать КБЖУ.
 
-Актуальное меню столовой КазГАСА:
-{COMPACT_MENU_TEXT}
-"""
-
-MODELS_PRIORITY = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+Меню столовой КазГАСА:
+{MENU_TEXT_COMPACT}
+""".strip()
 
 
 def get_main_keyboard() -> InlineKeyboardMarkup:
-    """Клавиатура быстрого выбора готовых разделов и подборок столовой КазГАСА."""
     keyboard = [
         [
             InlineKeyboardButton("📋 Всё меню столовой КазГАСА", callback_data="menu_all"),
-        ],
-        [
-            InlineKeyboardButton("🍲 Первые и вторые блюда", callback_data="menu_hot"),
-            InlineKeyboardButton("🥐 Выпечка и завтраки", callback_data="menu_bakery"),
-        ],
-        [
             InlineKeyboardButton("💸 Обед до 1200 тг", callback_data="preset_budget_1200"),
-            InlineKeyboardButton("💪 Максимум белка", callback_data="preset_protein"),
         ],
         [
-            InlineKeyboardButton("🥗 Лёгкое / Похудение", callback_data="preset_light"),
-            InlineKeyboardButton("🍱 Примеры вопросов", callback_data="show_examples"),
+            InlineKeyboardButton("💪 Больше белка / ПП", callback_data="preset_protein"),
+            InlineKeyboardButton("🥐 Выпечка и перекусы", callback_data="cat_Выпечка и перекусы"),
+        ],
+        [
+            InlineKeyboardButton("🍲 Первые и вторые блюда", callback_data="cat_hot"),
+            InlineKeyboardButton("🥗 Салаты и гарниры", callback_data="cat_sides"),
+        ],
+        [
+            InlineKeyboardButton("☕ Напитки", callback_data="cat_Напитки"),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    welcome_text = (
-        "Привет! 👋 Я **SmartMenu & CalorieAI** — умный помощник столовой **КазГАСА (МОК)**.\n\n"
-        "Я знаю актуальные цены, калории и БЖУ блюд из нашей столовой и помогу быстро выбрать, "
-        "что поесть между парами под твой бюджет и цель.\n\n"
-        "👇 **Выбери готовый раздел меню столовой КазГАСА** или просто напиши свой запрос текстом:\n"
-        "• _«Что поесть на 500–600 ккал до 1500 тг?»_\n"
-        "• _«Собери сытный комбо-обед до 1800 тг»_\n"
-        "• _«Перекус до 500 тг перед парой»_"
-    )
-    await update.message.reply_text(
-        welcome_text,
-        reply_markup=get_main_keyboard(),
-        parse_mode="Markdown",
-    )
+def format_items_list(items: list[dict], title: str, limit: int = 25) -> str:
+    if not items:
+        return f"{title}\n\nПозиций не найдено."
+    lines = [f"<b>{title}</b>\n"]
+    for item in items[:limit]:
+        lines.append(
+            f"• <b>{item['name']}</b> ({item['portion']}) — <b>{item['price_kzt']} тг</b>, "
+            f"{item['calories']} ккал (Б:{item['protein_g']} / Ж:{item['fat_g']} / У:{item['carbs_g']})"
+        )
+    if len(items) > limit:
+        lines.append(f"\n<i>Показаны первые {limit} из {len(items)} позиций.</i>")
+    return "\n".join(lines)
 
 
-async def handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Мгновенный вывод готовых подборок из меню столовой КазГАСА без задержки API."""
-    query = update.callback_query
-    await query.answer()
-    data = query.data
+def build_budget_combo(max_kzt: int = 1200) -> str:
+    mains = [x for x in MENU_DB if x["category"] in ("Вторые блюда", "Первые блюда")]
+    drinks = [x for x in MENU_DB if x["category"] == "Напитки"]
+    snacks = [x for x in MENU_DB if x["category"] == "Выпечка и перекусы"]
 
-    if data == "menu_all":
-        categories = {}
-        for item in MENU_DB:
-            categories.setdefault(item["category"], []).append(
-                f"• {item['name']} — **{item['price_kzt']} тг** ({item['calories']} ккал)"
-            )
-        parts = ["📋 **Актуальное меню столовой КазГАСА:**\n"]
-        for cat, lines in categories.items():
-            parts.append(f"**{cat}:**\n" + "\n".join(lines))
-        text = "\n\n".join(parts)
+    best_combo = None
+    for m in mains:
+        for d in drinks:
+            total_price = m["price_kzt"] + d["price_kzt"]
+            if total_price <= max_kzt:
+                total_kcal = m["calories"] + d["calories"]
+                total_p = m["protein_g"] + d["protein_g"]
+                total_f = m["fat_g"] + d["fat_g"]
+                total_c = m["carbs_g"] + d["carbs_g"]
+                best_combo = (total_price, m, d, total_kcal, total_p, total_f, total_c)
 
-    elif data == "menu_hot":
-        items = [x for x in MENU_DB if x["category"] in ("Первые блюда", "Вторые блюда", "Гарниры", "Салаты")]
-        lines = [
-            f"• **{x['name']}** ({x['category']}) — {x['price_kzt']} тг | {x['calories']} ккал (Б:{x['protein_g']}г)"
-            for x in items
-        ]
-        text = "🍲 **Обеденное меню столовой КазГАСА:**\n\n" + "\n".join(lines)
-
-    elif data == "menu_bakery":
-        items = [x for x in MENU_DB if x["category"] in ("Выпечка", "Завтраки")]
-        lines = [
-            f"• **{x['name']}** — {x['price_kzt']} тг | {x['calories']} ккал"
-            for x in items
-        ]
-        text = "🥐 **Выпечка и завтраки в столовой КазГАСА:**\n\n" + "\n".join(lines)
-
-    elif data == "preset_budget_1200":
-        items = [x for x in MENU_DB if x["price_kzt"] <= 1200 and x["category"] in ("Первые блюда", "Вторые блюда")]
-        lines = [
-            f"• **{x['name']}** — {x['price_kzt']} тг | {x['calories']} ккал | Белок: {x['protein_g']} г"
-            for x in items
-        ]
-        text = (
-            "💸 **Сытные блюда в столовой КазГАСА до 1200 тг:**\n\n"
-            + "\n".join(lines)
-            + "\n\n_Совет: к супу (570 тг) или биточкам (850 тг) можно добавить гречку (370 тг) — выйдет полноценный обед до 1220 тг!_"
+    if best_combo:
+        price, m, d, kcal, p, f_val, c = best_combo
+        return (
+            f"<b>💸 Вариант обеда до {max_kzt} тг в столовой КазГАСА:</b>\n\n"
+            f"1. {m['name']} ({m['portion']}) — {m['price_kzt']} тг ({m['calories']} ккал)\n"
+            f"2. {d['name']} ({d['portion']}) — {d['price_kzt']} тг ({d['calories']} ккал)\n\n"
+            f"<b>Итого:</b> <b>{price} тг</b> | <b>{kcal} ккал</b> "
+            f"(Б:{p}г / Ж:{f_val}г / У:{c}г)\n\n"
+            f"Можешь написать свой бюджет или предпочтения текстом — подберу другой вариант!"
         )
 
-    elif data == "preset_protein":
-        items = sorted(MENU_DB, key=lambda x: x["protein_g"], reverse=True)[:7]
-        lines = [
-            f"• **{x['name']}** — **{x['protein_g']} г белка** | {x['calories']} ккал | {x['price_kzt']} тг"
-            for x in items
-        ]
-        text = "💪 **Топ блюд столовой КазГАСА по содержанию белка:**\n\n" + "\n".join(lines)
+    cheap = [x for x in snacks + drinks if x["price_kzt"] <= max_kzt]
+    return format_items_list(cheap, f"Варианты до {max_kzt} тг")
 
-    elif data == "preset_light":
-        items = [x for x in MENU_DB if "похудение" in x.get("goal", "").lower()]
-        lines = [
-            f"• **{x['name']}** — {x['calories']} ккал | {x['price_kzt']} тг (Б:{x['protein_g']}г)"
-            for x in items
-        ]
-        text = "🥗 **Лёгкие варианты из меню КазГАСА (для похудения):**\n\n" + "\n".join(lines)
 
-    else:
-        text = (
-            "✍️ **Примеры запросов, которые можно написать боту:**\n\n"
-            "1. _«Что взять на обед в КазГАСА до 1400 тг?»_\n"
-            "2. _«Собери комбо: первое + гарнир/салат до 1100 тг»_\n"
-            "3. _«У меня 500 тг, что можно быстро перекусить?»_\n"
-            "4. _«Подбери ужин с высоким белком до 600 ккал»_"
+def generate_ai_reply(user_text: str) -> str:
+    if client is None:
+        return (
+            "⚠️ Ключ Gemini API не настроен на сервере. "
+            "Зато ты можешь пользоваться кнопками меню и подбора обеда ниже!"
         )
 
-    await query.message.reply_text(
-        text,
-        reply_markup=get_main_keyboard(),
-        parse_mode="Markdown",
-    )
-
-
-def smart_menu_answer(user_query: str) -> str:
-    """Запрос к Gemini с перебором моделей для быстрого и надёжного ответа."""
-    for model_name in MODELS_PRIORITY:
+    for model_name in MODELS_TO_TRY:
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=user_query,
+                contents=user_text,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
-                    temperature=0.3,
+                    temperature=0.4,
                     max_output_tokens=600,
                 ),
             )
             if response and response.text:
-                return response.text
+                return response.text.strip()
         except Exception as e:
-            logсger.warning(f"Ошибка модели {model_name}: {e}")
+            logger.warning("Ошибка модели %s: %s", model_name, e)
             continue
-    return "⚠️ Не удалось связаться с ИИ. Нажми на кнопки меню ниже — они работают мгновенно!"
+
+    return (
+        "⚠️ Сейчас не удалось получить ответ от ИИ-модели. "
+        "Попробуй нажать на кнопки меню ниже или повторить запрос через минуту."
+    )
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (
+        "Привет! Я <b>SmartMenu &amp; CalorieAI</b> — твой помощник по столовой <b>КазГАСА</b>.\n\n"
+        "В базе — <b>43 блюда</b> с ценами в тенге, калориями и БЖУ.\n"
+        "Выбери кнопку ниже или напиши запрос текстом (например: <i>«обед до 1200 тг»</i> или <i>«что взять с высоким белком»</i>)."
+    )
+    await update.message.reply_text(
+        text,
+        parse_mode="HTML",
+        reply_markup=get_main_keyboard(),
+    )
+
+
+async def handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    data = query.data or ""
+
+    if data == "menu_all":
+        reply = format_items_list(MENU_DB, "📋 Всё меню столовой КазГАСА", limit=25)
+    elif data == "preset_budget_1200":
+        reply = build_budget_combo(1200)
+    elif data == "preset_protein":
+        high_protein = sorted(MENU_DB, key=lambda x: x["protein_g"], reverse=True)[:10]
+        reply = format_items_list(high_protein, "💪 Топ позиций по белку")
+    elif data == "cat_hot":
+        hot_items = [x for x in MENU_DB if x["category"] in ("Первые блюда", "Вторые блюда")]
+        reply = format_items_list(hot_items, "🍲 Первые и вторые блюда")
+    elif data == "cat_sides":
+        side_items = [x for x in MENU_DB if x["category"] in ("Салаты", "Гарниры")]
+        reply = format_items_list(side_items, "🥗 Салаты и гарниры")
+    elif data.startswith("cat_"):
+        cat_name = data.replace("cat_", "", 1)
+        cat_items = [x for x in MENU_DB if x["category"] == cat_name]
+        reply = format_items_list(cat_items, f"🍽 {cat_name}")
+    else:
+        reply = "Выбери раздел в меню ниже."
+
+    await query.message.reply_text(
+        reply,
+        parse_mode="HTML",
+        reply_markup=get_main_keyboard(),
+    )
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user_text = update.message.text
+    if not update.message or not update.message.text:
+        return
+
+    user_text = update.message.text.strip()
     await context.bot.send_chat_action(
         chat_id=update.effective_chat.id,
         action=ChatAction.TYPING,
     )
-    answer = smart_menu_answer(user_text)
+    answer = generate_ai_reply(user_text)
     await update.message.reply_text(
         answer,
         reply_markup=get_main_keyboard(),
@@ -211,6 +219,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 def main() -> None:
+    if not TELEGRAM_TOKEN:
+        raise RuntimeError("Не задана переменная окружения TELEGRAM_TOKEN")
+
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(handle_menu_button))
